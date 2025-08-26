@@ -128,6 +128,10 @@ class PartitionController(BaseController[Partition]):
                 show_default=False,
             ),
         ] = False,
+        bypass_ids: Annotated[
+            list[str] | None,
+            typer.Option(help="List of sensors to bypass.", show_default=True),
+        ] = None,
     ) -> None:
         """Arm a partition in stay mode."""
 
@@ -135,12 +139,14 @@ class PartitionController(BaseController[Partition]):
             ExtendedArmingOptionItems.BYPASS_SENSORS if force_bypass else None,
             ExtendedArmingOptionItems.NO_ENTRY_DELAY if no_entry_delay else None,
             ExtendedArmingOptionItems.SILENT_ARMING if silent_arming else None,
+            ExtendedArmingOptionItems.SELECTIVELY_BYPASS_SENSORS if bypass_ids else None,
         ]
 
         await self.set_state(
             id,
             PartitionState.ARMED_STAY,
             [option for option in extended_arming_options if option],
+            bypass_ids,
         )
 
     @cli_action()
@@ -165,6 +171,10 @@ class PartitionController(BaseController[Partition]):
                 show_default=False,
             ),
         ] = False,
+        bypass_ids: Annotated[
+            list[str] | None,
+            typer.Option(help="List of sensors to bypass.", show_default=True),
+        ] = None,
     ) -> None:
         """Arm a partition in away mode."""
 
@@ -172,12 +182,14 @@ class PartitionController(BaseController[Partition]):
             ExtendedArmingOptionItems.BYPASS_SENSORS if force_bypass else None,
             ExtendedArmingOptionItems.NO_ENTRY_DELAY if no_entry_delay else None,
             ExtendedArmingOptionItems.SILENT_ARMING if silent_arming else None,
+            ExtendedArmingOptionItems.SELECTIVELY_BYPASS_SENSORS if bypass_ids else None,
         ]
 
         await self.set_state(
             id,
             PartitionState.ARMED_AWAY,
             [option for option in extended_arming_options if option],
+            bypass_ids,
         )
 
     @cli_action()
@@ -202,6 +214,10 @@ class PartitionController(BaseController[Partition]):
                 show_default=False,
             ),
         ] = False,
+        bypass_ids: Annotated[
+            list[str] | None,
+            typer.Option(help="List of sensors to bypass.", show_default=True),
+        ] = None,
     ) -> None:
         """Arm a partition in night mode."""
 
@@ -209,6 +225,7 @@ class PartitionController(BaseController[Partition]):
             ExtendedArmingOptionItems.BYPASS_SENSORS if force_bypass else None,
             ExtendedArmingOptionItems.NO_ENTRY_DELAY if no_entry_delay else None,
             ExtendedArmingOptionItems.SILENT_ARMING if silent_arming else None,
+            ExtendedArmingOptionItems.SELECTIVELY_BYPASS_SENSORS if bypass_ids else None,
             ExtendedArmingOptionItems.NIGHT_ARMING,
         ]
 
@@ -216,13 +233,15 @@ class PartitionController(BaseController[Partition]):
             id,
             PartitionState.ARMED_NIGHT,
             [option for option in extended_arming_options if option],
+            bypass_ids,
         )
 
     async def set_state(
         self,
         id: str,
         state: PartitionState,
-        extended_arming_options: Optional[list[ExtendedArmingOptionItems]] = None,
+        extended_arming_options: list[ExtendedArmingOptionItems] | None = None,
+        bypass_ids: list[str] | None = None,
     ) -> None:
         """Change partition state."""
 
@@ -232,19 +251,30 @@ class PartitionController(BaseController[Partition]):
 
         # Disarm does not support extended arming options.
         if state == PartitionState.DISARMED and extended_arming_options:
-            UnsupportedOperation("Extended arming options not supported for disarm.")
+            raise UnsupportedOperation("Extended arming options not supported for disarm.")
+
+        if state == PartitionState.ARMED_NIGHT and not self[id].attributes.supports_night_arming:
+            raise UnsupportedOperation(
+                "Night arming not supported for this partition." + str(self[id].attributes.extended_arming_options)
+            )
 
         # Add extended arming options to body.
         # Check that each requested arming option is supported for the partition.
         # Always permit force bypass. Not sure if this is right but it seems to work.
 
         for option in extended_arming_options:
-            if option in getattr(self[id].attributes.extended_arming_options, state.name.lower()) or (
+            valid_options_for_state = getattr(self[id].attributes.extended_arming_options, state.name.lower())
+            if not valid_options_for_state:
+                raise UnsupportedOperation(f"State {state} not supported.")
+            if option in valid_options_for_state or (
                 (option == ExtendedArmingOptionItems.BYPASS_SENSORS) and ARMING_EXTENSION_BODY_MAP.get(option)
             ):
                 msg_body.update({ARMING_EXTENSION_BODY_MAP[option]: True})
             else:
                 raise UnsupportedOperation(f"Extended arming option {option} not supported for {state}.")
+
+        if bypass_ids:
+            msg_body.update({"bypass": "|".join(bypass_ids)})
 
         if not (command := STATE_COMMAND_MAP.get(state)):
             raise UnsupportedOperation(f"State {state} not implemented.")
